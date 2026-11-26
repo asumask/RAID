@@ -82,7 +82,8 @@ def main():
     print(f"device {device}  train {cfg.split.train.years}  val {cfg.split.val.years}  output_dir {cfg.output_dir}")
     print(f"seed {seed}  epochs {t.epochs}  lr {t.lr}  batch_size {t.batch_size}  "
           f"patch_size {getattr(t, 'patch_size', None)}  edge_pixels {getattr(t, 'edge_pixels', 0)}  "
-          f"val_edge_pixels {getattr(t, 'val_edge_pixels', 0)}")
+          f"val_edge_pixels {getattr(t, 'val_edge_pixels', 0)}  "
+          f"target_dir {getattr(cfg.data, 'target_dir', None) or '160m'}  loss_mask {getattr(cfg.data, 'loss_mask', None)}")
     if seed is not None:
         seed_everything(seed)
 

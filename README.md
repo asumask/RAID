@@ -125,6 +125,28 @@ Use the built-in continuous integration in GitLab.
 - train with `data.target_dir: 160m_adj` (`configs/step1b_unet_uv_adj.yaml`); `evaluate.py --target_dir 160m`
   scores against the real target as well (`eval_<split>..._target160m/`)
 
+
+## Training only where the input can explain the target (loss masks)
+
+`data.loss_mask: <folder>` (under each processed_dir) restricts the training **and** validation loss:
+`<folder>/static.npy` is one 0/1 mask for every day, `<folder>/YYYYMMDD_mask.npy` one per day; either may hold
+weights in 0..1 (the loss is the weighted mean). Inputs are unchanged and the model still predicts everywhere.
+`scripts/make_loss_masks.py` writes three for u+v (vector), with L the day's large-scale mismatch, L̄ its
+2023-2025 mean and s the small-scale difference:
+
+| folder | config | keeps |
+|---|---|---|
+| `loss_mask_uv_fixed` | `step1b_unet_uv_maskfixed.yaml` | cells where mean s² ≥ mean (L−L̄)²: fjords, sounds (17 % of A04) |
+| `loss_mask_uv_daily` | `step1b_unet_uv_maskdaily.yaml` | cell-days where (L−L̄)² ≤ S(s²) that day (~21 %) |
+| `loss_mask_uv_weight` | `step1b_unet_uv_maskweight.yaml` | weight S(s²) / (S(s²) + (L−L̄)²) per cell-day |
+
+`scripts/score_masked.py` scores saved predictions (CPU) on any of these masks, e.g. only in the fjords:
+
+```bash
+python3 scripts/score_masked.py --processed_dir /data/prosjekt/15915_RAID/data/processed --edge_pixels 10 \
+    --masks all loss_mask_uv_fixed --eval_dirs a04=<run>/u_v/ensemble/eval_test_trim10 adj=<run2>/u_v/ensemble/eval_test_trim10_target160m
+```
+
 ## Run tools
 - `scripts/seed_study.sh`: train (folds val2024 + val2025) and evaluate one config for several seeds
   (`LABEL`, `SEEDS`, `EPOCHS`); `scripts/queues/`: the run queues as launched, by date

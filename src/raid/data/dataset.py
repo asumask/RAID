@@ -49,6 +49,16 @@ def target_dir_name(cfg):
     return getattr(cfg.data, "target_dir", None) or "160m"
 
 
+def loss_mask_name(cfg):
+    """data.loss_mask: folder under each processed_dir restricting the training AND validation loss (None = all sea).
+
+    <folder>/static.npy        one 2-D 0/1 mask for every day (e.g. only fjords/sounds), or
+    <folder>/YYYYMMDD_mask.npy one 0/1 mask per day (e.g. only cell-days where 800m and 160m agree at large scale);
+    either may also hold weights in 0..1 (masked_mse is the weighted mean). Written by scripts/make_loss_masks.py. Combined with the sea mask and edge trimming; inputs are not affected.
+    """
+    return getattr(cfg.data, "loss_mask", None)
+
+
 def build_dataloaders(cfg):
     ## normalisation stats come from this fold's training years only; val reuses them
     ## no val years (--fold full) -> val_loader is None
@@ -182,6 +192,7 @@ class DownscalingDataset(Dataset):
     x: (len(input_vars) + len(static_inputs), H, W)  normalised 800m-on-160m inputs + static fields
     y: (len(target_vars), H, W)                       normalised 160m targets
     mask: (1, H, W)                                  1 = sea, 0 = land, for masked_mse
+                                                     (x data.loss_mask if set, see loss_mask_name)
     Land cells are set to 0 in x and y. edge_pixels > 0 also sets a frame of that many cells
     along each grid edge to 0 in mask (inputs keep them); sea_mask itself is not trimmed.
     One region: root (default the first of data.processed_dir). static_stats {name: (mean, std)} standardises
@@ -207,6 +218,19 @@ class DownscalingDataset(Dataset):
 
         self.sea_mask = torch.from_numpy(np.load(static_dir / "land_mask.npy").astype(bool))
         self.loss_mask = trim_edges(self.sea_mask, edge_pixels)[None].float()
+        ## optional extra loss mask (data.loss_mask): fixed -> folded into loss_mask now, per day -> in __getitem__
+        self.mask_dir = None
+        name = loss_mask_name(cfg)
+        if name:
+            d = root / name
+            if (d / "static.npy").exists():
+                self.loss_mask = self.loss_mask * torch.from_numpy(np.load(d / "static.npy").astype(np.float32))[None]
+            else:
+                missing = [x for x in self.dates if not (d / f"{x}_mask.npy").exists()]
+                if missing:
+                    raise FileNotFoundError(f"loss mask {d}: no static.npy and {len(missing)} days without "
+                                            f"YYYYMMDD_mask.npy (first {missing[0]})")
+                self.mask_dir = d
 
         if stats is None:      # training set: compute from its own dates
             stats = compute_stats(self.dates, self.dir_800m, self.dir_160m,
@@ -231,6 +255,8 @@ class DownscalingDataset(Dataset):
         x = torch.cat([torch.from_numpy(x), self.static])
         y = torch.from_numpy(y)
         mask = self.loss_mask
+        if self.mask_dir is not None:
+            mask = mask * torch.from_numpy(np.load(self.mask_dir / f"{date}_mask.npy").astype(np.float32))[None]
 
         if self.patch_size is not None:
             p = self.patch_size
