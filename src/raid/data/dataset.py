@@ -40,6 +40,19 @@ def processed_dirs(cfg):
     return [Path(x) for x in ([d] if isinstance(d, (str, Path)) else d)]
 
 
+def val_processed_dirs(cfg):
+    """data.val_processed_dir: regions used ONLY for validation (picks best.pt), as a list of Paths; [] if unset.
+
+    Validating on held-out regions lets training use every non-test year of the training regions (a fold with
+    the same train and val years, e.g. split.folds.regionval); without it, validation is the first region's
+    val years.
+    """
+    d = getattr(cfg.data, "val_processed_dir", None)
+    if d is None:
+        return []
+    return [Path(x) for x in ([d] if isinstance(d, (str, Path)) else d)]
+
+
 def target_dir_name(cfg):
     """data.target_dir: folder under each processed_dir holding the 160m targets (default "160m").
 
@@ -74,7 +87,10 @@ def build_dataloaders(cfg):
     ## random crops drawn per day and epoch (per region): an epoch is days x crops_per_day samples
     crops_per_day = getattr(cfg.train, "crops_per_day", 20)
     roots = processed_dirs(cfg)
-    if len(roots) == 1:
+    val_roots = val_processed_dirs(cfg)
+    if set(val_roots) & set(roots):
+        raise ValueError(f"regions {set(val_roots) & set(roots)} in both data.processed_dir and data.val_processed_dir")
+    if len(roots) == 1 and not val_roots:
         train_dataset = DownscalingDataset(cfg=cfg, years=cfg.split.train.years, patch_size=patch_size,
                                            crops_per_day=crops_per_day, edge_pixels=edge_pixels)
         stats, static_stats = train_dataset.stats, None
@@ -95,7 +111,7 @@ def build_dataloaders(cfg):
                  for root in roots]
         train_dataset = ConcatDataset(parts)
         print("regions (train): " + ", ".join(f"{r} {len(p.dates)} days" for r, p in zip(roots, parts))
-              + f"; val on {roots[0]}")
+              + f"; val on {', '.join(map(str, val_roots or roots[:1]))}")
 
     ## train.seed fixes the shuffle order and, through the per-worker seeds drawn from this
     ## generator, the random crops; None leaves both random
@@ -115,9 +131,18 @@ def build_dataloaders(cfg):
                               num_workers=cfg.train.num_workers, pin_memory=True, generator=generator)
     if not cfg.split.val.years:
         return train_loader, None
-    ## validate on the full grid (deterministic, comparable across epochs); full grids only fit batch 1
-    val_dataset = DownscalingDataset(cfg=cfg, years=cfg.split.val.years, stats=stats,
-                                     edge_pixels=val_edge_pixels, root=roots[0], static_stats=static_stats)
+    ## validate on the full grid (deterministic, comparable across epochs); full grids only fit batch 1.
+    ## data.val_processed_dir: held-out validation regions (with the training regions' stats), else the first
+    ## region; train.val_day_stride (default 1) keeps every n-th validation day to bound the cost
+    stride = getattr(cfg.train, "val_day_stride", 1)
+    vparts = []
+    for root in val_roots or roots[:1]:
+        ds = DownscalingDataset(cfg=cfg, years=cfg.split.val.years, stats=stats,
+                                edge_pixels=val_edge_pixels, root=root, static_stats=static_stats)
+        ds.dates = ds.dates[::stride]
+        vparts.append(ds)
+    val_dataset = vparts[0] if len(vparts) == 1 else ConcatDataset(vparts)
+    print("val: " + ", ".join(f"{p.root} {len(p.dates)} days" for p in vparts) + f" (every {stride}. day)")
     val_loader = DataLoader(val_dataset, batch_size=1, shuffle=False,
                             num_workers=cfg.train.num_workers, pin_memory=True)
 

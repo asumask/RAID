@@ -157,3 +157,68 @@ def test_single_region_run_scored_on_other_region_uses_training_static_stats(tmp
     h = np.load(b / "static" / "bathymetry.npy")
     np.testing.assert_allclose(ds.static[0].numpy()[sea], ((h - st["bathymetry"][0]) / st["bathymetry"][1])[sea],
                                rtol=1e-5, atol=1e-5)
+
+
+def _setup_val_region(tmp_path):
+    ## regions A and B train on every non-test year, region C only validates (data.val_processed_dir)
+    path, cfg, a, b = _setup(tmp_path)
+    c = tmp_path / "processed_C"
+    _region(c, (20, 36), 5.0, 300, 2)
+    cfg["data"]["val_processed_dir"] = [str(c)]
+    cfg["split"]["folds"] = {"regionval": {"train": [2023, 2024, 2025], "val": [2023, 2024, 2025]}}
+    path.write_text(yaml.safe_dump(cfg))
+    return path, cfg, a, b, c
+
+
+def test_val_region_held_out_all_years_train_stats_without_it(tmp_path):
+    path, cfg, a, b, c = _setup_val_region(tmp_path)
+    cfg["train"]["val_day_stride"] = 2
+    apply_fold(cfg, "regionval")
+    cfg_ns = dict_to_namespace(cfg)
+    train_loader, val_loader = build_dataloaders(cfg_ns)
+    ## training: A and B, all non-test years; validation: C only, every 2nd non-test day
+    parts = train_loader.dataset.datasets
+    assert [p.root for p in parts] == [a, b]
+    assert [p.dates for p in parts] == [["20231201", "20240301", "20240302", "20250301"]] * 2
+    assert val_loader.dataset.root == c and val_loader.dataset.dates == ["20231201", "20240302"]
+    ## stats from the training regions only (C's offset 5 never enters), and C uses them
+    stats = np.load(Path(cfg_ns.output_dir) / "norm_stats.npz")
+    m, s = _pooled([a, b], {2023, 2024, 2025})
+    np.testing.assert_allclose([stats["u_mean"], stats["u_std"]], [m, s], rtol=1e-6)
+    st = compute_static_stats([a, b], ["bathymetry", "distance_to_coast"])
+    sea = val_loader.dataset.sea_mask.numpy()
+    h = np.load(c / "static" / "bathymetry.npy")
+    np.testing.assert_allclose(val_loader.dataset.static[0].numpy()[sea],
+                               ((h - st["bathymetry"][0]) / st["bathymetry"][1])[sea], rtol=1e-5, atol=1e-5)
+
+
+def test_val_region_must_not_train(tmp_path):
+    path, cfg, a, b, c = _setup_val_region(tmp_path)
+    cfg["data"]["val_processed_dir"] = [str(b)]
+    apply_fold(cfg, "regionval")
+    try:
+        build_dataloaders(dict_to_namespace(cfg))
+    except ValueError as e:
+        assert "both data.processed_dir and data.val_processed_dir" in str(e)
+    else:
+        raise AssertionError("a region in both lists must be refused")
+
+
+def test_train_py_val_region_same_years(tmp_path):
+    ## same train and val years are allowed with a validation region, still refused without one
+    path, cfg, a, b, c = _setup_val_region(tmp_path)
+    run = lambda p: subprocess.run([sys.executable, str(ROOT / "scripts" / "train.py"), "--config", str(p),
+                                    "--fold", "regionval"], capture_output=True, text=True, cwd=ROOT)
+    r = run(path)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (tmp_path / "run" / "u_v" / "regionval" / "best.pt").exists()
+    ## score the unseen test region (here C stands in for it) with the training regions' normalisation
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "evaluate.py"), "--config", str(path), "--fold",
+                        "regionval", "--split", "test", "--processed_dir", str(c)], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (tmp_path / "run" / "u_v" / "regionval" / "eval_test_processed_C" / "u" / "pred_u.npy").exists()
+    del cfg["data"]["val_processed_dir"]
+    p2 = tmp_path / "cfg2.yaml"
+    p2.write_text(yaml.safe_dump(cfg))
+    r = run(p2)
+    assert r.returncode != 0 and "in both train and val" in r.stderr
