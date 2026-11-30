@@ -61,7 +61,7 @@ def load_static_stats(path, names):
     return {n: (float(s[f"static_{n}_mean"]), float(s[f"static_{n}_std"])) for n in names}
 
 
-def load_members(cfg, run_dirs, years, device, fallback_static=None):
+def load_members(cfg, run_dirs, years, device, fallback_static=None, role=None):
     ## one (model, dataset, stats) per run: each model sees inputs normalised with its own training stats.
     ## static fields: the run's pooled stats if saved (multi-region), else fallback_static (the training
     ## region's own stats, when scoring another region), else this region's own (= as in training)
@@ -70,7 +70,7 @@ def load_members(cfg, run_dirs, years, device, fallback_static=None):
     for run in run_dirs:
         stats = load_stats(run / "norm_stats.npz", names)
         static_stats = load_static_stats(run / "norm_stats.npz", cfg.data.static_inputs) or fallback_static
-        ds = DownscalingDataset(cfg, years=years, stats=stats, static_stats=static_stats)
+        ds = DownscalingDataset(cfg, years=years, stats=stats, static_stats=static_stats, role=role)
         model = build_model(cfg).to(device)
         model.load_state_dict(torch.load(run / "best.pt", map_location=device))
         model.eval()
@@ -158,7 +158,9 @@ def main():
     tee_output(out / "evaluate.log")
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    members = load_members(cfg, run_dirs, getattr(cfg.split, args.split).years, device, fallback_static)
+    ## --split train/val under a day-of-month fold: only that role's days (test: every day of the test years)
+    role = args.split if args.split in ("train", "val") else None
+    members = load_members(cfg, run_dirs, getattr(cfg.split, args.split).years, device, fallback_static, role)
     loaders = [DataLoader(ds, batch_size=1, shuffle=False, num_workers=cfg.train.num_workers)
                for _, ds, _ in members]
     ds = members[0][1]     # dates, sea mask and file dirs are the same for every member

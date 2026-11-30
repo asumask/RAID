@@ -60,7 +60,8 @@ def load_config(config_path, args):
     test_years = set(cfg["split"].get("test", {}).get("years", []))
     train_years, val_years = set(cfg["split"]["train"]["years"]), set(cfg["split"]["val"]["years"])
     ## the same years may train and validate only when validation uses its own regions (data.val_processed_dir)
-    if not cfg["data"].get("val_processed_dir"):
+    ## or its own days of the month (fold val_days_of_month)
+    if not cfg["data"].get("val_processed_dir") and not cfg["split"].get("val_days_of_month"):
         assert not (train_years & val_years), f"years {train_years & val_years} in both train and val"
     used = train_years | val_years
     assert not (used & test_years), f"test years {used & test_years} used in train/val"

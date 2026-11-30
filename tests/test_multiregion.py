@@ -222,3 +222,87 @@ def test_train_py_val_region_same_years(tmp_path):
     p2.write_text(yaml.safe_dump(cfg))
     r = run(p2)
     assert r.returncode != 0 and "in both train and val" in r.stderr
+
+
+## day-of-month split (fold val_days_of_month + gap_days): the same years train and validate, on separate days
+DAYS = ["20240101", "20240105", "20240106", "20240107", "20240131", "20240201", "20240215", "20240229",
+        "20250301", "20250310", "20260101"]
+DAYS_VAL = ["20240101", "20240105", "20240201", "20250301"]
+DAYS_TRAIN = ["20240107", "20240215", "20250310"]   # 0106 and 0131 next to a val day, 0229 the day before 0301
+
+
+def _setup_dayval(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "DATES", DAYS)
+    path, cfg, a, b = _setup(tmp_path)
+    cfg["split"]["folds"] = {"dayval": {"train": [2024, 2025], "val": [2024, 2025],
+                                        "val_days_of_month": [1, 2, 3, 4, 5], "gap_days": 1}}
+    path.write_text(yaml.safe_dump(cfg))
+    return path, cfg, a, b
+
+
+def test_select_days_month_ends_and_leap_day(tmp_path, monkeypatch):
+    from raid.data.dataset import select_days
+    _, cfg, _, _ = _setup_dayval(tmp_path, monkeypatch)
+    c = dict_to_namespace(apply_fold(cfg, "dayval"))
+    assert select_days(DAYS, c, "val") == DAYS_VAL + ["20260101"]
+    assert select_days(DAYS, c, "train") == DAYS_TRAIN
+    assert select_days(DAYS, c, None) == DAYS                       # evaluation: every day
+
+
+def test_dayval_all_regions_validate_train_days_and_stats_disjoint(tmp_path, monkeypatch):
+    _, cfg, a, b = _setup_dayval(tmp_path, monkeypatch)
+    c = dict_to_namespace(apply_fold(cfg, "dayval"))
+    train, val = build_dataloaders(c)
+    assert [p.root for p in train.dataset.datasets] == [a, b]
+    for p in train.dataset.datasets:
+        assert p.dates == DAYS_TRAIN
+    ## every training region validates (val_all_regions defaults to true with a day split), on val days only
+    assert [p.root for p in val.dataset.datasets] == [a, b]
+    for p in val.dataset.datasets:
+        assert p.dates == DAYS_VAL
+    ## stats pooled over the training days only
+    m, s = _pooled_days([a, b], DAYS_TRAIN)
+    st = np.load(tmp_path / "run" / "u_v" / "dayval" / "norm_stats.npz")
+    np.testing.assert_allclose([st["u_mean"], st["u_std"]], [m, s], rtol=1e-6)
+
+
+def _pooled_days(roots, days, var="u"):
+    vals = []
+    for r in roots:
+        sea = np.load(r / "static" / "land_mask.npy").astype(bool)
+        vals += [np.load(r / "160m" / daily_filename(var, d))[sea].astype(np.float64) for d in days]
+    a = np.concatenate(vals)
+    return a.mean(), a.std()
+
+
+def test_dayval_and_val_region_refused_together(tmp_path, monkeypatch):
+    _, cfg, a, b = _setup_dayval(tmp_path, monkeypatch)
+    cfg["data"]["processed_dir"] = [str(a)]
+    cfg["data"]["val_processed_dir"] = [str(b)]
+    try:
+        build_dataloaders(dict_to_namespace(apply_fold(cfg, "dayval")))
+    except ValueError as e:
+        assert "not both" in str(e)
+    else:
+        raise AssertionError("val_processed_dir with a day split must be refused")
+
+
+def test_train_py_dayval_then_evaluate_each_region(tmp_path, monkeypatch):
+    path, cfg, a, b = _setup_dayval(tmp_path, monkeypatch)
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "train.py"), "--config", str(path), "--fold", "dayval"],
+                       capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+    run = tmp_path / "run" / "u_v" / "dayval"
+    assert (run / "best.pt").exists()
+    log = (run / "train.log").read_text()
+    assert "3 days" in log and "4 days" in log           # train and val day counts per region
+    for reg in (a, b):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "evaluate.py"), "--config", str(path), "--fold",
+                            "dayval", "--split", "test", "--processed_dir", str(reg)], capture_output=True, text=True, cwd=ROOT)
+        assert r.returncode == 0, r.stderr[-2000:]
+        assert list(np.load(run / f"eval_test_{reg.name}" / "u" / "dates.npy").astype(str)) == ["20260101"]
+    ## --split val scores the val days only
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "evaluate.py"), "--config", str(path), "--fold",
+                        "dayval", "--split", "val"], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert list(np.load(run / "eval_val" / "u" / "dates.npy").astype(str)) == DAYS_VAL

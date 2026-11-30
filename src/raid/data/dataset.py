@@ -1,3 +1,4 @@
+from datetime import date as _date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -72,6 +73,30 @@ def loss_mask_name(cfg):
     return getattr(cfg.data, "loss_mask", None)
 
 
+def select_days(dates, cfg, role):
+    """Keep the dates of one role ("train" / "val") under a day-of-month split; unchanged without one or role None.
+
+    split.val_days_of_month (set by apply_fold from the fold): those days of every month validate; training
+    drops them and every day within split.gap_days calendar days of one (e.g. days 1-5 with gap 1: training also
+    loses day 6 and the last day of each month). Test/evaluation (role None) is never filtered.
+    """
+    dom = getattr(getattr(cfg, "split", None), "val_days_of_month", None)
+    if not dom or role is None:
+        return dates
+    dom, gap = set(dom), getattr(cfg.split, "gap_days", 0) or 0
+    day = lambda d: _date(int(d[:4]), int(d[4:6]), int(d[6:]))
+    if role == "val":
+        return [d for d in dates if day(d).day in dom]
+    if role != "train":
+        raise ValueError(f"role {role!r}")
+    return [d for d in dates
+            if not any((day(d) + timedelta(days=k)).day in dom for k in range(-gap, gap + 1))]
+
+
+def day_split(cfg):
+    return bool(getattr(getattr(cfg, "split", None), "val_days_of_month", None))
+
+
 def build_dataloaders(cfg):
     ## normalisation stats come from this fold's training years only; val reuses them
     ## no val years (--fold full) -> val_loader is None
@@ -88,17 +113,20 @@ def build_dataloaders(cfg):
     crops_per_day = getattr(cfg.train, "crops_per_day", 20)
     roots = processed_dirs(cfg)
     val_roots = val_processed_dirs(cfg)
+    if val_roots and day_split(cfg):
+        raise ValueError("use either data.val_processed_dir or a day-of-month split (val_days_of_month), not both")
     if set(val_roots) & set(roots):
         raise ValueError(f"regions {set(val_roots) & set(roots)} in both data.processed_dir and data.val_processed_dir")
     if len(roots) == 1 and not val_roots:
         train_dataset = DownscalingDataset(cfg=cfg, years=cfg.split.train.years, patch_size=patch_size,
-                                           crops_per_day=crops_per_day, edge_pixels=edge_pixels)
+                                           crops_per_day=crops_per_day, edge_pixels=edge_pixels, role="train")
         stats, static_stats = train_dataset.stats, None
     else:
         iv, tv = cfg.data.input_vars, cfg.data.target_vars
         regions = []
         for root in roots:
-            dates = find_dates(root / "800m_on_160m_grid", root / target_dir_name(cfg), iv, tv, cfg.split.train.years)
+            dates = select_days(find_dates(root / "800m_on_160m_grid", root / target_dir_name(cfg), iv, tv,
+                                           cfg.split.train.years), cfg, "train")
             if not dates:
                 raise RuntimeError(f"no preprocessed samples in {root} for years {cfg.split.train.years}")
             sea = torch.from_numpy(np.load(root / "static" / "land_mask.npy").astype(bool))
@@ -107,11 +135,11 @@ def build_dataloaders(cfg):
         static_stats = compute_static_stats(roots, cfg.data.static_inputs)
         parts = [DownscalingDataset(cfg=cfg, years=cfg.split.train.years, patch_size=patch_size,
                                     crops_per_day=crops_per_day, stats=stats,
-                                    edge_pixels=edge_pixels, root=root, static_stats=static_stats)
+                                    edge_pixels=edge_pixels, root=root, static_stats=static_stats, role="train")
                  for root in roots]
         train_dataset = ConcatDataset(parts)
         print("regions (train): " + ", ".join(f"{r} {len(p.dates)} days" for r, p in zip(roots, parts))
-              + f"; val on {', '.join(map(str, val_roots or roots[:1]))}")
+              + f"; val on {', '.join(map(str, val_regions(cfg, roots, val_roots)))}")
 
     ## train.seed fixes the shuffle order and, through the per-worker seeds drawn from this
     ## generator, the random crops; None leaves both random
@@ -136,9 +164,9 @@ def build_dataloaders(cfg):
     ## region; train.val_day_stride (default 1) keeps every n-th validation day to bound the cost
     stride = getattr(cfg.train, "val_day_stride", 1)
     vparts = []
-    for root in val_roots or roots[:1]:
+    for root in val_regions(cfg, roots, val_roots):
         ds = DownscalingDataset(cfg=cfg, years=cfg.split.val.years, stats=stats,
-                                edge_pixels=val_edge_pixels, root=root, static_stats=static_stats)
+                                edge_pixels=val_edge_pixels, root=root, static_stats=static_stats, role="val")
         ds.dates = ds.dates[::stride]
         vparts.append(ds)
     val_dataset = vparts[0] if len(vparts) == 1 else ConcatDataset(vparts)
@@ -147,6 +175,14 @@ def build_dataloaders(cfg):
                             num_workers=cfg.train.num_workers, pin_memory=True)
 
     return train_loader, val_loader
+
+
+def val_regions(cfg, roots, val_roots):
+    """Regions that validate: data.val_processed_dir if set; all training regions under a day-of-month split
+    (train.val_all_regions, default true then); else the first region."""
+    if val_roots:
+        return val_roots
+    return roots if getattr(cfg.train, "val_all_regions", day_split(cfg)) else roots[:1]
 
 
 def compute_stats(dates, dir_800m, dir_160m, input_vars, target_vars, sea_mask):
@@ -225,7 +261,7 @@ class DownscalingDataset(Dataset):
     """
 
     def __init__(self, cfg, years, patch_size=None, crops_per_day=20, stats=None, edge_pixels=0,
-                 root=None, static_stats=None):
+                 root=None, static_stats=None, role=None):
         root = Path(root) if root is not None else processed_dirs(cfg)[0]
         self.root = root
         self.dir_800m = root / "800m_on_160m_grid"
@@ -237,9 +273,10 @@ class DownscalingDataset(Dataset):
         self.input_vars = cfg.data.input_vars
         self.target_vars = cfg.data.target_vars
 
-        self.dates = self._find_dates(years)
+        ## role "train"/"val": the fold's day-of-month split (select_days); None (evaluation) = every day of the years
+        self.dates = select_days(self._find_dates(years), cfg, role)
         if not self.dates:
-            raise RuntimeError(f"no preprocessed samples in {root} for years {years}")
+            raise RuntimeError(f"no preprocessed samples in {root} for years {years} ({role or 'all days'})")
 
         self.sea_mask = torch.from_numpy(np.load(static_dir / "land_mask.npy").astype(bool))
         self.loss_mask = trim_edges(self.sea_mask, edge_pixels)[None].float()
