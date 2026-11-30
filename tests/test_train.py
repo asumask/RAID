@@ -95,3 +95,25 @@ def test_val_edge_pixels_defaults_to_all_sea_cells(tmp_path):
     _, val_loader = build_dataloaders(dict_to_namespace(raw))
 
     torch.testing.assert_close(val_loader.dataset.loss_mask[0], val_loader.dataset.sea_mask.float())
+
+
+def test_forward_full_falls_back_to_cpu_on_out_of_memory():
+    ## a GPU shared with other jobs: two OOMs in a row -> the sample runs on a CPU copy, same result
+    import torch
+    from raid.trainer import forward_full
+
+    class Flaky(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Conv2d(2, 2, 1)
+            self.fail = 2
+        def forward(self, x):
+            if self.fail:
+                self.fail -= 1
+                raise torch.OutOfMemoryError("simulated")
+            return self.lin(x)
+
+    m, x = Flaky(), torch.randn(1, 2, 5, 7)
+    out = forward_full(m, x)
+    assert m.fail == 0
+    torch.testing.assert_close(out, m.lin(x))

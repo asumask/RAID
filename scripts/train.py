@@ -1,3 +1,7 @@
+import os
+## memory on a GPU shared with other jobs: expandable segments avoid the fragmentation that made full-grid
+## validation run out of memory (set before torch touches CUDA)
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import sys
 import argparse
 from pathlib import Path

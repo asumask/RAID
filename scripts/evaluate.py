@@ -29,6 +29,10 @@
 #      --run_dir /data/prosjekt/15915_RAID/train/step1B/temp/val2025  
 #      --fold val2025 --output_dir experiments/step1b_unet/temp/
 
+import os
+## memory on a GPU shared with other jobs: expandable segments avoid the fragmentation that made full-grid
+## validation run out of memory (set before torch touches CUDA)
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import argparse
 import csv
 from pathlib import Path
@@ -44,6 +48,7 @@ from raid.data.file_utils import daily_filename
 from raid.log import tee_output
 from raid.metrics import UNITS, masked_bias, masked_rmse
 from raid.models import build_model
+from raid.trainer import forward_full
 
 
 
@@ -188,7 +193,7 @@ def main():
 
     with torch.no_grad():
         for i, batches in enumerate(zip(*loaders)):
-            outs = [model(x.to(device))[0].cpu().numpy() for (model, _, _), (x, _, _) in zip(members, batches)]
+            outs = [forward_full(model, x.to(device))[0].cpu().numpy() for (model, _, _), (x, _, _) in zip(members, batches)]
             date = ds.dates[i]
             for k, v in enumerate(targets):
                 a = acc[v]
