@@ -44,6 +44,9 @@ split:
     years: [2026]               # never touched during training/CV
   folds:                        # regionval: every non-test year trains (A06-A13) and validates (A01)
     regionval: {train: [2023, 2024, 2025], val: [2023, 2024, 2025]}
+    ## twin: training years as fold val2024 of the A04 runs, same validation; tests whether more years help
+    ## (the all-years "full" models have been worse than the fold ensembles)
+    regionval_no2024: {train: [2023, 2025], val: [2023, 2024, 2025]}
   full:                         # final model on all non-test years, selected with --fold full; no val
     train: [2023, 2024, 2025]
 

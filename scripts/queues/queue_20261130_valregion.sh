@@ -2,10 +2,12 @@
 ## run queue of 2026-11-30: u+v, agreement-weighted loss, A04 kept fully unseen:
 ##   training A06-A13 on all non-test years (2023-2025), validation (picks best.pt) on A01 (all non-test years,
 ##   every 2nd day); A02, A03, A05 left out (together they cover 60% of A04's sea). configs/step1b_unet_uv_maskweight_valregion.yaml
-##   GPU1: seed 0, GPU0: seed 1 (two members of an ensemble); each then scores A04, test 2026, all cells and trim10:
-##   <run>/u_v/regionval/eval_test[_trim10]_processed
+##   GPU1: fold regionval (training years 2023-2025), GPU0: fold regionval_no2024 (training years 2023 + 2025, as
+##   fold val2024 of the A04 runs: does training on more years help, unlike the "full" models?); both seed 0 and
+##   the same validation; each then scores A04, test 2026, all cells and trim10:
+##   <run>/u_v/<fold>/eval_test[_trim10]_processed
 ## compare with 20261127_mask/weight_seed0/1 (same loss, trained on A04 itself).
-## results: <O>/u_v/20261130_valregion/valregion_seed<s>; a trained run is skipped, so after a crash just start again.
+## results: <O>/u_v/20261130_valregion/valregion_seed0/u_v/<fold>; a trained run is skipped, so after a crash just start again.
 ##
 ## usage (uses this worktree's code and the repo venv):
 ##   bash scripts/queues/queue_20261130_valregion.sh          # both GPUs, detached screens raid_valregion_gpu0/1
@@ -19,22 +21,22 @@ O=${O:-/data/prosjekt/15915_RAID/train/step1B}
 P=${P:-/data/prosjekt/15915_RAID}
 CFG=configs/step1b_unet_uv_maskweight_valregion.yaml
 
-run_seed() {   # gpu seed
-    local run="$O/u_v/20261130_valregion/valregion_seed$2" d
-    d="$run/u_v/regionval"
+run_fold() {   # gpu fold
+    local run="$O/u_v/20261130_valregion/valregion_seed0" d
+    d="$run/u_v/$2"
     if [ -f "$d/best.pt" ] && [ -f "$d/train.log" ] && [ "$(grep -c '^epoch' "$d/train.log")" -ge 20 ]; then
-        echo "seed $2 already trained"
+        echo "fold $2 already trained"
     else
-        CUDA_VISIBLE_DEVICES=$1 python3 scripts/train.py --config $CFG --fold regionval --output_dir "$run" --epochs 20 --seed "$2"
+        CUDA_VISIBLE_DEVICES=$1 python3 scripts/train.py --config $CFG --fold "$2" --output_dir "$run" --epochs 20 --seed 0
     fi
     for t in 0 10; do
-        CUDA_VISIBLE_DEVICES=$1 python3 scripts/evaluate.py --config $CFG --fold regionval --split test \
+        CUDA_VISIBLE_DEVICES=$1 python3 scripts/evaluate.py --config $CFG --fold "$2" --split test \
             --output_dir "$run" --processed_dir "$P/data/processed" --edge_pixels $t
     done
 }
 
-gpu1() { run_seed 1 0; }
-gpu0() { run_seed 0 1; }
+gpu1() { run_fold 1 regionval; }
+gpu0() { run_fold 0 regionval_no2024; }
 
 case "${1:-}" in
     gpu0|gpu1)
