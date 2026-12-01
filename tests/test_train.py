@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 import yaml
 
@@ -117,3 +118,24 @@ def test_forward_full_falls_back_to_cpu_on_out_of_memory():
     out = forward_full(m, x)
     assert m.fail == 0
     torch.testing.assert_close(out, m.lin(x))
+
+
+def test_load_npy_retries_a_transient_os_error(tmp_path, monkeypatch):
+    ## a GPFS "stale file handle" must not kill a training run
+    import errno
+    import time
+    from raid.data import dataset
+    np.save(tmp_path / "a.npy", np.arange(3))
+    real, calls = np.load, []
+
+    def flaky(path, *a, **k):
+        calls.append(path)
+        if len(calls) < 3:
+            raise OSError(errno.ESTALE, "Stale file handle")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(dataset.np, "load", flaky)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    assert list(dataset.load_npy(tmp_path / "a.npy")) == [0, 1, 2] and len(calls) == 3
+    with pytest.raises(OSError):
+        dataset.load_npy(tmp_path / "missing.npy", tries=2)

@@ -8,6 +8,8 @@
 ## both seed 0, 20 epochs, 2 crops per region and day (~14 900 crops per epoch); then each scores test 2026 in
 ## every region, interior (trim10): <run>/u_v/dayval/eval_test_trim10_<region folder>
 ## results: <O>/u_v/20261130_13reg/c<32|64>_seed0; a trained run is skipped, so after a crash just start again.
+## KEEP="c64" (labels) keeps that run's best.pt even if training stopped before epoch 20 and only evaluates it
+## (2026-11-30 18:09 a GPFS "stale file handle" killed both runs: c64 after epoch 18, c32 after epoch 14).
 ##
 ## usage (uses this worktree's code and the repo venv):
 ##   bash scripts/queues/queue_20261130_13reg.sh          # both GPUs, detached screens raid_13reg_gpu0/1
@@ -27,6 +29,8 @@ run() {   # gpu config label
     d="$out/u_v/dayval"
     if [ -f "$d/best.pt" ] && [ -f "$d/train.log" ] && [ "$(grep -c '^epoch' "$d/train.log")" -ge 20 ]; then
         echo "$3 already trained"
+    elif [ -f "$d/best.pt" ] && [[ " ${KEEP:-} " == *" $3 "* ]]; then
+        echo "$3 keeping best.pt of the unfinished run (KEEP)"
     else
         CUDA_VISIBLE_DEVICES=$1 python3 scripts/train.py --config "$2" --fold dayval --output_dir "$out" --epochs 20 --seed 0
     fi
@@ -55,7 +59,7 @@ case "${1:-}" in
                 echo "screen raid_13reg_$q already exists, not starting it again"
                 continue
             fi
-            screen -dmS "raid_13reg_$q" bash -c "bash '$here/scripts/queues/queue_20261130_13reg.sh' $q 2>&1 | tee -a '$O/queue_20261130_13reg_$q.log'"
+            screen -dmS "raid_13reg_$q" bash -c "KEEP='${KEEP:-}' bash '$here/scripts/queues/queue_20261130_13reg.sh' $q 2>&1 | tee -a '$O/queue_20261130_13reg_$q.log'"
             echo "started screen raid_13reg_$q (log $O/queue_20261130_13reg_$q.log)"
         done
         ;;

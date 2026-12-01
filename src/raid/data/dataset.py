@@ -1,3 +1,4 @@
+import time
 from datetime import date as _date, timedelta
 from pathlib import Path
 
@@ -6,6 +7,18 @@ import torch
 from torch.utils.data import ConcatDataset, Dataset, DataLoader
 
 from .file_utils import daily_filename
+
+
+def load_npy(path, tries=6):
+    ## np.load that rides out short GPFS hiccups ("Stale file handle" and the like, seen 2026-11-30 18:09, which
+    ## killed both training runs at once): retry for up to ~1 min before giving up
+    for k in range(tries):
+        try:
+            return np.load(path)
+        except OSError:
+            if k == tries - 1:
+                raise
+            time.sleep(2 ** k)
 
 
 ## work on both numpy arrays and torch tensors
@@ -318,7 +331,7 @@ class DownscalingDataset(Dataset):
         y = torch.from_numpy(y)
         mask = self.loss_mask
         if self.mask_dir is not None:
-            mask = mask * torch.from_numpy(np.load(self.mask_dir / f"{date}_mask.npy").astype(np.float32))[None]
+            mask = mask * torch.from_numpy(load_npy(self.mask_dir / f"{date}_mask.npy").astype(np.float32))[None]
 
         if self.patch_size is not None:
             p = self.patch_size
@@ -332,7 +345,7 @@ class DownscalingDataset(Dataset):
         return x, y, mask
 
     def _load(self, data_dir, var, date):
-        arr = normalize(np.load(data_dir / daily_filename(var, date)), self.mean[var], self.std[var])
+        arr = normalize(load_npy(data_dir / daily_filename(var, date)), self.mean[var], self.std[var])
         return np.nan_to_num(arr, nan=0.0).astype(np.float32)
 
     def _find_dates(self, years):

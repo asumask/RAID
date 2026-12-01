@@ -43,7 +43,7 @@ import yaml
 from torch.utils.data import DataLoader
 
 from raid.config import apply_fold, dict_to_namespace, var_dir
-from raid.data.dataset import DownscalingDataset, compute_static_stats, denormalize, processed_dirs, trim_edges
+from raid.data.dataset import DownscalingDataset, compute_static_stats, denormalize, load_npy, processed_dirs, trim_edges
 from raid.data.file_utils import daily_filename
 from raid.log import tee_output
 from raid.metrics import UNITS, masked_bias, masked_rmse
@@ -201,8 +201,8 @@ def main():
                 p = np.mean([denormalize(o[k], *st[v]) for o, (_, _, st) in zip(outs, members)], axis=0)
                 ## target and bicubic baseline straight from the physical-unit files, not via the normalised x/y:
                 ## the dataset fills NaN with 0 after normalising, which would turn them into the fold's mean
-                t = np.load(ds.dir_160m / daily_filename(v, date))
-                b = np.load(ds.dir_800m / daily_filename(cfg.data.input_vars[k], date))
+                t = load_npy(ds.dir_160m / daily_filename(v, date))
+                b = load_npy(ds.dir_800m / daily_filename(cfg.data.input_vars[k], date))
                 n_t, n_b = np.isnan(t[sea]).sum(), np.isnan(b[sea]).sum()
                 if n_t or n_b:
                     raise ValueError(f"{date} {v}: NaN on sea cells, target {n_t}, baseline input {n_b}")
