@@ -7,7 +7,7 @@
 ##   GPU1: base_channels 64 (7.8 M parameters)
 ## both seed 0, 20 epochs, 2 crops per region and day (~14 900 crops per epoch); then each scores test 2026 in
 ## every region, interior (trim10): <run>/u_v/dayval/eval_test_trim10_<region folder>
-## results: <O>/u_v/20261130_agreeweight_13reg/c<32|64>_seed0; a trained run is skipped, so after a crash just start again.
+## results: <O>/u_v/20261130b_agreeweight_13reg/c<32|64>_seed0; a trained run is skipped, so after a crash just start again.
 ## KEEP="c64" (labels) keeps that run's best.pt even if training stopped before epoch 20 and only evaluates it
 ## (2026-11-30 18:09 a GPFS "stale file handle" killed both runs: c64 after epoch 18, c32 after epoch 14).
 ##
@@ -25,7 +25,7 @@ REGIONS="processed_A01 processed_A02 processed_A03 processed processed_A05 proce
          processed_A08 processed_A09 processed_A10 processed_A11 processed_A12 processed_A13"
 
 run() {   # gpu config label
-    local out="$O/u_v/20261130_agreeweight_13reg/$3_seed0" d r
+    local out="$O/u_v/20261130b_agreeweight_13reg/$3_seed0" d r
     d="$out/u_v/dayval"
     if [ -f "$d/best.pt" ] && [ -f "$d/train.log" ] && [ "$(grep -c '^epoch' "$d/train.log")" -ge 20 ]; then
         echo "$3 already trained"
