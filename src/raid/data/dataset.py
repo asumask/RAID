@@ -130,7 +130,22 @@ def build_dataloaders(cfg):
         raise ValueError("use either data.val_processed_dir or a day-of-month split (val_days_of_month), not both")
     if set(val_roots) & set(roots):
         raise ValueError(f"regions {set(val_roots) & set(roots)} in both data.processed_dir and data.val_processed_dir")
-    if len(roots) == 1 and not val_roots:
+    ## train.init_from (fine-tuning): the parent run's normalisation, variables and static fields alike, so the
+    ## inputs mean exactly what they meant to the parent model; saved again in this run's norm_stats.npz
+    parent = getattr(cfg.train, "init_from", None)
+    if parent:
+        f = Path(parent) / "norm_stats.npz"
+        stats = load_stats(f, dict.fromkeys(cfg.data.input_vars + cfg.data.target_vars))
+        ## None for a one-region parent: static fields standardised over their own region, as the parent did
+        static_stats = load_static_stats(f, cfg.data.static_inputs)
+        parts = [DownscalingDataset(cfg=cfg, years=cfg.split.train.years, patch_size=patch_size,
+                                    crops_per_day=crops_per_day, stats=stats,
+                                    edge_pixels=edge_pixels, root=root, static_stats=static_stats, role="train")
+                 for root in roots]
+        train_dataset = parts[0] if len(parts) == 1 else ConcatDataset(parts)
+        print("regions (train): " + ", ".join(f"{r} {len(p.dates)} days" for r, p in zip(roots, parts))
+              + f"; normalisation of {parent}")
+    elif len(roots) == 1 and not val_roots:
         train_dataset = DownscalingDataset(cfg=cfg, years=cfg.split.train.years, patch_size=patch_size,
                                            crops_per_day=crops_per_day, edge_pixels=edge_pixels, role="train")
         stats, static_stats = train_dataset.stats, None
@@ -228,6 +243,21 @@ def _static_raw(static_dir, name):
     ## distance_to_coast is log1p'd first: the error changes over the first few km, but
     ## distances reach ~100 km, so plain standardising would squash the coastal range
     return np.log1p(arr) if name == "distance_to_coast" else arr
+
+
+def load_stats(path, names):
+    """Per-variable (mean, std) saved by a run in norm_stats.npz."""
+    s = np.load(path)
+    return {v: (float(s[f"{v}_mean"]), float(s[f"{v}_std"])) for v in names}
+
+
+def load_static_stats(path, names):
+    """Pooled static-field stats saved by a multi-region run in norm_stats.npz; None if it has none (one region)."""
+    s = np.load(path)
+    names = [n for n in names if n != "land_mask"]
+    if not all(f"static_{n}_mean" in s for n in names):
+        return None
+    return {n: (float(s[f"static_{n}_mean"]), float(s[f"static_{n}_std"])) for n in names}
 
 
 def compute_static_stats(roots, names):

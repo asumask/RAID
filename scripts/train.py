@@ -24,6 +24,12 @@ from raid.trainer import fit, seed_everything
 #        python3 scripts/train.py --config configs/step1b_unet.yaml --fold val2024 --output_dir ...
 ## --seed overrides train.seed, e.g. several seeds of the same setup into separate folders:
 #        bash scripts/train_folds.sh configs/step1b_unet.yaml --seed 1 --output_dir .../seed1
+## fine-tuning: --init_from <parent run dir> starts from its best.pt and keeps its normalisation (norm_stats.npz);
+## with the parent's config, --processed_dir picks the region(s) to fine-tune on, e.g. one region of a 13-region
+## model, at a lower lr:
+#        python3 scripts/train.py --config <parent config> --fold dayval --init_from <parent>/u_v/dayval \
+#            --processed_dir /data/prosjekt/15915_RAID/data/processed_A05 --lr 1e-4 --epochs 6 --crops_per_day 20 \
+#            --output_dir ...
 
 
 def parse_args():
@@ -37,6 +43,11 @@ def parse_args():
     parser.add_argument("--val_edge_pixels", type=int, default=None,
                         help="Override train.val_edge_pixels (cells left out of the val loss that picks best.pt)")
     parser.add_argument("--output_dir", type=str, default=None, help="Override output dir")
+    parser.add_argument("--crops_per_day", type=int, default=None, help="Override train.crops_per_day")
+    parser.add_argument("--processed_dir", type=str, nargs="+", default=None,
+                        help="Override data.processed_dir: train (and validate) on these regions only")
+    parser.add_argument("--init_from", type=str, default=None,
+                        help="Fine-tune: start from <dir>/best.pt and use <dir>/norm_stats.npz (sets train.init_from)")
     parser.add_argument("--fold", type=str, required=True,
                         help="CV fold name from split.folds, e.g. val2025 or val2024, or 'full'")    
     
@@ -57,6 +68,12 @@ def load_config(config_path, args):
         cfg["train"]["edge_pixels"] = args.train_edge_pixels
     if args.val_edge_pixels is not None:
         cfg["train"]["val_edge_pixels"] = args.val_edge_pixels
+    if args.crops_per_day is not None:
+        cfg["train"]["crops_per_day"] = args.crops_per_day
+    if args.processed_dir is not None:
+        cfg["data"]["processed_dir"] = args.processed_dir if len(args.processed_dir) > 1 else args.processed_dir[0]
+    if args.init_from is not None:
+        cfg["train"]["init_from"] = args.init_from
     if args.output_dir is not None:
         cfg["output_dir"] = args.output_dir
     apply_fold(cfg, args.fold)
@@ -96,6 +113,10 @@ def main():
 
     train_loader, val_loader = build_dataloaders(cfg)
     model = build_model(cfg).to(device)
+    parent = getattr(t, "init_from", None)
+    if parent:
+        model.load_state_dict(torch.load(Path(parent) / "best.pt", map_location=device))
+        print(f"fine-tuning: weights from {Path(parent) / 'best.pt'}")
     fit(model, train_loader, val_loader, cfg, device)
 
 

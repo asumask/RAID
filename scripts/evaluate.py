@@ -43,27 +43,14 @@ import yaml
 from torch.utils.data import DataLoader
 
 from raid.config import apply_fold, dict_to_namespace, var_dir
-from raid.data.dataset import DownscalingDataset, compute_static_stats, denormalize, load_npy, processed_dirs, trim_edges
+from raid.data.dataset import (DownscalingDataset, compute_static_stats, denormalize, load_npy, load_static_stats,
+                               load_stats, processed_dirs, trim_edges)
 from raid.data.file_utils import daily_filename
 from raid.log import tee_output
 from raid.metrics import UNITS, masked_bias, masked_rmse
 from raid.models import build_model
 from raid.trainer import forward_full
 
-
-
-def load_stats(path, names):
-    s = np.load(path)
-    return {v: (float(s[f"{v}_mean"]), float(s[f"{v}_std"])) for v in names}
-
-
-def load_static_stats(path, names):
-    ## pooled static-field stats saved by a multi-region run; None if the run has none (single region)
-    s = np.load(path)
-    names = [n for n in names if n != "land_mask"]
-    if not all(f"static_{n}_mean" in s for n in names):
-        return None
-    return {n: (float(s[f"static_{n}_mean"]), float(s[f"static_{n}_std"])) for n in names}
 
 
 def load_members(cfg, run_dirs, years, device, fallback_static=None, role=None):

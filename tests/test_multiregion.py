@@ -306,3 +306,34 @@ def test_train_py_dayval_then_evaluate_each_region(tmp_path, monkeypatch):
                         "dayval", "--split", "val"], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr[-2000:]
     assert list(np.load(run / "eval_val" / "u" / "dates.npy").astype(str)) == DAYS_VAL
+
+
+def test_finetune_one_region_from_multiregion_parent(tmp_path, monkeypatch):
+    ## --init_from: start from the parent's weights and keep its pooled normalisation (variables and static
+    ## fields), training and validating on the one region given by --processed_dir; evaluate.py then reads it all
+    ## from the fine-tuned run. lr 0, so the fine-tuned weights must be exactly the parent's
+    path, cfg, a, b = _setup_dayval(tmp_path, monkeypatch)
+    train = [sys.executable, str(ROOT / "scripts" / "train.py"), "--config", str(path), "--fold", "dayval"]
+    r = subprocess.run(train, capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+    parent = tmp_path / "run" / "u_v" / "dayval"
+    r = subprocess.run(train + ["--init_from", str(parent), "--processed_dir", str(b), "--lr", "0",
+                                "--crops_per_day", "2", "--output_dir", str(tmp_path / "ft")],
+                       capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+    run = tmp_path / "ft" / "u_v" / "dayval"
+    log = (run / "train.log").read_text()
+    assert f"fine-tuning: weights from {parent / 'best.pt'}" in log
+    assert f"regions (train): {b} 3 days; normalisation of {parent}" in log and f"val: {b} 4 days (every" in log
+    ps, fs = np.load(parent / "norm_stats.npz"), np.load(run / "norm_stats.npz")
+    assert sorted(ps.files) == sorted(fs.files) and any(k.startswith("static_") for k in fs.files)
+    for k in ps.files:
+        assert ps[k] == fs[k], k
+    pw, fw = torch.load(parent / "best.pt"), torch.load(run / "best.pt")
+    for k in pw:
+        assert torch.equal(pw[k], fw[k]), k
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "evaluate.py"), "--config", str(path), "--fold", "dayval",
+                        "--split", "test", "--run_dir", str(run), "--processed_dir", str(b)],
+                       capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (run / f"eval_test_{b.name}" / "u" / "pred_u.npy").exists()
