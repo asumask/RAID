@@ -11,7 +11,7 @@
 ##          (+ eval_test_trim10_<region folder>); a trained region is skipped, so after a crash just start again
 ##          (an unfinished region restarts from scratch: move its folder away first).
 ## ~1.5 h per region on a shared P100 (11 500 crops per epoch + 40 full-grid val days), 13 regions ~20 h on one GPU;
-## A04 first, to compare with the specialist early.
+## A04 first, to compare with the specialist early. Waits for the parent (training and its test evaluation) first.
 ##
 ## usage (uses this worktree's code and the repo venv):
 ##   GPU=1 bash scripts/queues/queue_20261202b_13reg_finetune.sh                  # detached screen raid_ft_<PARENT>
@@ -37,9 +37,13 @@ esac
 folder() { [ "$1" = A04 ] && echo processed || echo "processed_$1"; }
 
 run() {
-    if ! { [ -f "$PRUN/best.pt" ] && [ "$(grep -c '^epoch' "$PRUN/train.log")" -ge 20 ]; }; then
-        echo "parent $PRUN not trained yet (needs best.pt and 20 epochs)" >&2; exit 1
-    fi
+    ## wait for the parent: trained (best.pt, 20 epochs) and its own test evaluation done (last region), so the
+    ## two never share the GPU; start this queue any time
+    until [ -f "$PRUN/best.pt" ] && [ "$(grep -c '^epoch' "$PRUN/train.log" 2>/dev/null)" -ge 20 ] \
+          && [ -f "$PRUN/eval_test_trim10_processed_A13/v/pred_v.npy" ]; do
+        echo "$(date '+%F %T') waiting for the parent $PRUN (20 epochs + test evaluation)"
+        sleep 600
+    done
     local r f out d
     for r in $REGIONS; do
         f=$(folder "$r")
