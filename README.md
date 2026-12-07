@@ -116,12 +116,26 @@ Use the built-in continuous integration in GitLab.
 - `evaluate.py --processed_dir data/processed_A05` scores a model on another region's data, with the
   normalization of its training regions; results go to `eval_<split>[_trim<N>]_processed_A05/`
 
-## Training on the predictable part only (target_adj)
+## Names used in results and figures
+| name | tag | in code / run folders |
+|---|---|---|
+| plain | `plain` | target `160m`, no loss mask (`configs/step1b_unet_uv.yaml`; earlier "a04", "m160", "normal") |
+| detail target | `detail` | `data.target_dir: 160m_adj` (`target_adj`, runs `20261126_plain_target_details/detail_seed<s>`) |
+| agreement-weighted loss | `agreeweight` | `loss_mask: loss_mask_uv_weight` (earlier "mask B soft", runs `agreeweight_seed<s>`) |
+| agreement-masked loss | `agreemask` | `loss_mask: loss_mask_uv_daily` (earlier "mask B hard", runs `agreemask_seed<s>`) |
+| fjord-only loss | `fjordonly` | `loss_mask: loss_mask_uv_fixed` (earlier "mask A"; dominated by agreeweight) |
+| fjord cells | `fjordcells` | the `loss_mask_uv_fixed/static.npy` map used as an evaluation region |
+| + land flag | `+landflag` | static inputs `land_800m`, `dist_800m` (branch `land800`) |
+
+Figure files carry `__<tag>-s<seed>-<fold or ens>` per model, e.g. `fjord_examples_speed__plain-s2-val2024_detail-s2-val2024.png`.
+
+## Detail target: training on the predictable part only (`target_adj`)
 - NorKyst and NorFjords are separate simulations: their eddies drift apart, and that large-scale mismatch
   (about 85 % of the interpolation error) cannot be predicted from the 800m input
 - `scripts/make_target_adj.py` writes `<processed_dir>/160m_adj/`: target − (L − L̄), with L = S(target) − S(input)
   the day's large-scale mismatch (S = smoothing over sea, σ = 1.6 km) and L̄ its per-cell mean over the training
   years (the systematic, predictable part, kept)
+- the detail target is the 160 m field with its large scales replaced by NorKyst's (+ L̄)
 - train with `data.target_dir: 160m_adj` (`configs/step1b_unet_uv_adj.yaml`); `evaluate.py --target_dir 160m`
   scores against the real target as well (`eval_<split>..._target160m/`)
 
@@ -134,17 +148,17 @@ weights in 0..1 (the loss is the weighted mean). Inputs are unchanged and the mo
 `scripts/make_loss_masks.py` writes three for u+v (vector), with L the day's large-scale mismatch, L̄ its
 2023-2025 mean and s the small-scale difference:
 
-| folder | config | keeps |
-|---|---|---|
-| `loss_mask_uv_fixed` | `step1b_unet_uv_maskfixed.yaml` | cells where mean s² ≥ mean (L−L̄)²: fjords, sounds (17 % of A04) |
-| `loss_mask_uv_daily` | `step1b_unet_uv_maskdaily.yaml` | cell-days where (L−L̄)² ≤ S(s²) that day (~21 %) |
-| `loss_mask_uv_weight` | `step1b_unet_uv_maskweight.yaml` | weight S(s²) / (S(s²) + (L−L̄)²) per cell-day |
+| name | folder | config | keeps |
+|---|---|---|---|
+| fjord-only | `loss_mask_uv_fixed` | `step1b_unet_uv_maskfixed.yaml` | cells where mean s² ≥ mean (L−L̄)²: fjords, sounds (17 % of A04) |
+| agreement-masked | `loss_mask_uv_daily` | `step1b_unet_uv_maskdaily.yaml` | cell-days where (L−L̄)² ≤ S(s²) that day (~21 %) |
+| agreement-weighted | `loss_mask_uv_weight` | `step1b_unet_uv_maskweight.yaml` | weight S(s²) / (S(s²) + (L−L̄)²) per cell-day |
 
 `scripts/score_masked.py` scores saved predictions (CPU) on any of these masks, e.g. only in the fjords:
 
 ```bash
 python3 scripts/score_masked.py --processed_dir /data/prosjekt/15915_RAID/data/processed --edge_pixels 10 \
-    --masks all loss_mask_uv_fixed --eval_dirs a04=<run>/u_v/ensemble/eval_test_trim10 adj=<run2>/u_v/ensemble/eval_test_trim10_target160m
+    --masks all loss_mask_uv_fixed --eval_dirs plain=<run>/u_v/ensemble/eval_test_trim10 detail=<run2>/u_v/ensemble/eval_test_trim10_target160m
 ```
 
 ## One model for the 13 regions
