@@ -147,6 +147,21 @@ python3 scripts/score_masked.py --processed_dir /data/prosjekt/15915_RAID/data/p
     --masks all loss_mask_uv_fixed --eval_dirs a04=<run>/u_v/ensemble/eval_test_trim10 adj=<run2>/u_v/ensemble/eval_test_trim10_target160m
 ```
 
+## One model for the 13 regions
+- day-of-month validation: a fold with `val_days_of_month: [1, 2, 3, 4, 5]` and `gap_days: 1` (fold `dayval` in
+  `configs/step1b_unet_uv_maskweight_13reg*.yaml`) validates on those days of every month in every region;
+  training drops them and 1 day on each side. The test year stays out
+- `data.val_processed_dir`: regions used only for validation instead (`configs/step1b_unet_uv_maskweight_valregion.yaml`)
+- climatology inputs: `scripts/make_climatology.py` writes six maps per region (`static/clim_*.npy`: mean 160m u, v
+  and speed, speed std, mean correction to the 800m input) from the fold's training days only; list them in
+  `data.static_inputs` (`configs/step1b_unet_uv_maskweight_13reg_crops12_clim.yaml`)
+- fine-tuning on one region: `--init_from <run>` starts from that run's `best.pt` and keeps its normalization:
+
+```bash
+python3 scripts/train.py --config <config of the parent run> --fold dayval --init_from <parent run> \
+    --processed_dir /data/prosjekt/15915_RAID/data/processed_A05 --lr 1e-4 --epochs 6 --crops_per_day 20 --output_dir <new folder>
+```
+
 ## Run tools
 - `scripts/seed_study.sh`: train (folds val2024 + val2025) and evaluate one config for several seeds
   (`LABEL`, `SEEDS`, `EPOCHS`); `scripts/queues/`: the run queues as launched, by date
